@@ -9,7 +9,7 @@ import { appendTextPath } from './text-url.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { readErrorBody } from './error-body.ts';
-import { isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
+import { isAmdCreativeProvider, isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { arkImageFeatures, compatibleImageSpec } from '../../shared/ark-image.ts';
 import type { ModelDescriptor, ProviderTestResult } from '../../shared/types.ts';
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
@@ -21,6 +21,9 @@ import type { ImageGenerationRequest, VideoGenerationRequest } from './store.ts'
 function cleanBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '');
   if (!trimmed) throw new Error('OpenAI-compatible baseUrl is required');
+  // AMD Creative Factory documents its root as the base URL; tolerate a
+  // pasted /v1 or /api suffix so endpoint paths do not double up.
+  if (isAmdCreativeProvider('', trimmed)) return trimmed.replace(/\/(?:v1|api)$/i, '');
   return trimmed;
 }
 
@@ -47,12 +50,12 @@ function requestCompatibleApi(
   endpoint: string,
   body?: Record<string, unknown>,
 ): Promise<Response> {
-  const timeout = AbortSignal.timeout(endpoint === '/models' ? 10_000 : 60_000);
+  const timeout = AbortSignal.timeout(endpoint.endsWith('/models') ? 10_000 : 60_000);
   return compatibleFetch(`${cleanBaseUrl(opts.baseUrl)}${endpoint}`, {
     method: body ? 'POST' : 'GET',
     headers: compatHeaders(opts.apiKey, body ? { 'Content-Type': 'application/json' } : { Accept: 'application/json' }),
     body: body ? JSON.stringify(body) : undefined,
-    redirect: endpoint === '/models' ? 'follow' : 'error',
+    redirect: endpoint.endsWith('/models') ? 'follow' : 'error',
     signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
   });
 }
@@ -97,7 +100,8 @@ function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefin
   // the request for another caller or count as a provider outage.
   let success = false;
   const controller = new AbortController();
-  const request = requestCompatibleApi({ ...opts, signal: controller.signal }, '/models').then(async res => {
+  const catalogEndpoint = isAmdCreativeProvider(opts.providerId ?? '', opts.baseUrl) ? '/v1/models' : '/models';
+  const request = requestCompatibleApi({ ...opts, signal: controller.signal }, catalogEndpoint).then(async res => {
     const json = res.ok ? await res.json().catch(() => null) : null;
     const data = Array.isArray(json?.data) ? json.data : undefined;
     controller.signal.throwIfAborted();
@@ -241,6 +245,40 @@ function speechFeatures(id: string, ark: boolean, custom?: ModelDescriptor): Par
   };
 }
 
+const AMD_ASPECT_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'];
+
+function amdModelDescriptor(id: string, providerId: string): ModelDescriptor {
+  const base = {
+    id, name: id, displayName: `${id} (AMD)`, providerId,
+    providerKind: 'openai-compatible' as const, costTier: 'budget-10x' as const,
+  };
+  if (id === 'MiniMax-H3') {
+    return {
+      ...base, modality: 'video',
+      categories: ['TEXT-TO-VIDEO', 'IMAGE-TO-VIDEO', 'FIRST-LAST-FRAME'],
+      supportedModes: ['text-to-video', 'image-to-video', 'first-last-frame'],
+      supportsFirstLastFrame: true, supportsAudioOutput: true,
+      priceLabel: '1 credit/s (AMD)', estimatedSeconds: 30,
+      capabilities: {
+        aspectRatios: AMD_ASPECT_RATIOS, defaultAspectRatio: '16:9',
+        durations: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], defaultDuration: 5,
+        resolutions: ['768p'], defaultResolution: '768p',
+      },
+    };
+  }
+  return {
+    ...base, modality: 'image',
+    categories: ['TEXT-TO-IMAGE', 'IMAGE-EDITING'],
+    supportedModes: ['text-to-image', 'image-editing'],
+    supportsReferenceImages: true,
+    priceLabel: id === 'MiniMax-H3-Image' ? '4 credits/image (AMD)' : '1 credit/image (AMD)',
+    estimatedSeconds: 50,
+    capabilities: {
+      aspectRatios: AMD_ASPECT_RATIOS, defaultAspectRatio: '1:1', maxInputImages: 3,
+    },
+  };
+}
+
 export async function listCompatibleModels(opts: CatalogRequest & {
   providerId: string;
   customModels?: ModelDescriptor[];
@@ -259,6 +297,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   }
   const results = new Map<string, ModelDescriptor>();
   const ark = isArkProvider(opts.providerId, opts.baseUrl);
+  const amd = isAmdCreativeProvider(opts.providerId, opts.baseUrl);
   for (const custom of opts.customModels ?? []) {
     results.set(custom.id, {
       ...custom,
@@ -281,6 +320,10 @@ export async function listCompatibleModels(opts: CatalogRequest & {
       const id = typeof row?.id === 'string' ? row.id.trim() : '';
       if (!id || results.has(id)) continue;
       const lower = id.toLowerCase();
+      if (amd) {
+        results.set(id, amdModelDescriptor(id, opts.providerId));
+        continue;
+      }
       const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id) : undefined;
       const modality = video ? 'video' : /tts|speech|audio/.test(lower) || nonSpeech.test(id)
         ? 'audio'
@@ -572,6 +615,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   n?: number;
 }): Promise<Array<{ buffer: Buffer; mimeType: string }>> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
+  if (isAmdCreativeProvider(opts.providerId ?? '', baseUrl)) return generateAmdImage({ ...opts, baseUrl });
   const refs = opts.referenceImages ?? [];
   const { size = opts.size, error } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
   if (error) throw new Error(error);
@@ -718,6 +762,146 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
     await opts.onProgress?.(task.status);
     await delay(3000, undefined, { signal });
   }
+}
+
+// AMD Creative Factory (creative.oneclickamd.ai) speaks the MiniMax wire
+// format: POST /v2/video_generation creates both video and image tasks,
+// GET /v2/query/video_generation/{id} polls them.
+interface AmdTask {
+  task?: {
+    id?: string;
+    status?: string;
+    content?: { url?: string; type?: string };
+    error?: { type?: string; message?: string };
+  };
+  task_id?: string;
+  error?: { type?: string; message?: string };
+}
+
+async function amdRunTask(opts: {
+  baseUrl: string;
+  apiKey?: string;
+  payload: Record<string, unknown>;
+  signal?: AbortSignal;
+  onProgress?: (status: string) => void | Promise<void>;
+  beforeDispatch?: () => Promise<unknown>;
+}): Promise<{ taskId: string; url: string }> {
+  const timeout = AbortSignal.timeout(20 * 60_000);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  signal.throwIfAborted();
+  const call = async (endpoint: string, body?: Record<string, unknown>): Promise<AmdTask> => {
+    const response = await requestCompatibleApi({ baseUrl: opts.baseUrl, apiKey: opts.apiKey, signal }, endpoint, body);
+    const json = (response.ok
+      ? await response.json().catch(() => { throw new Error('AMD Creative Factory returned invalid JSON.'); })
+      : await readErrorBody(response)) as AmdTask | undefined;
+    if (!response.ok || json?.error || json?.task?.error) {
+      const detail = json?.error?.message ?? json?.task?.error?.message ?? compatibleErrorDetail(json, opts.apiKey);
+      throw new Error(`AMD Creative Factory ${body ? 'submission' : 'generation'} failed (HTTP ${response.status}): ${detail}`);
+    }
+    if (!json) throw new Error('AMD Creative Factory returned an empty response.');
+    return json;
+  };
+  await opts.beforeDispatch?.();
+  const created = await call('/v2/video_generation', opts.payload);
+  const taskId = created.task_id?.trim();
+  if (!taskId) throw new Error('AMD Creative Factory did not return a task_id.');
+  for (;;) {
+    const { task } = await call(`/v2/query/video_generation/${encodeURIComponent(taskId)}`);
+    if (task?.status === 'succeeded') {
+      const url = URL.parse(task.content?.url ?? '');
+      if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+        throw new Error('AMD Creative Factory task succeeded without a valid download URL.');
+      }
+      return { taskId, url: url.href };
+    }
+    if (task?.status !== 'queued' && task?.status !== 'running') {
+      throw new Error(`AMD Creative Factory task did not complete (${task?.status ?? 'unknown status'}).`);
+    }
+    await opts.onProgress?.(task.status);
+    await delay(3000, undefined, { signal });
+  }
+}
+
+function amdAspectRatio(value?: string): string {
+  return value && AMD_ASPECT_RATIOS.includes(value) ? value : '16:9';
+}
+
+async function generateAmdImage(opts: ImageGenerationRequest & {
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+  n?: number;
+}): Promise<Array<{ buffer: Buffer; mimeType: string }>> {
+  const refs = (opts.referenceImages ?? []).slice(0, 3);
+  for (const input of refs) {
+    await validateProviderMediaInput(input, 'image', { signal: opts.signal });
+  }
+  const images = await Promise.all(refs.map(input => arkImageInput(input)));
+  const prompt = images.length && !opts.prompt.trim()
+    ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
+  const count = Math.min(Math.max(opts.n ?? 1, 1), 4);
+  const out: Array<{ buffer: Buffer; mimeType: string }> = [];
+  for (let i = 0; i < count; i++) {
+    const { url } = await amdRunTask({
+      baseUrl: opts.baseUrl,
+      apiKey: opts.apiKey,
+      signal: opts.signal,
+      onProgress: opts.onProgress,
+      beforeDispatch: i === 0 ? opts.beforeDispatch : undefined,
+      payload: {
+        model: opts.model,
+        aspect_ratio: amdAspectRatio(opts.aspectRatio),
+        content: [
+          { type: 'text', text: prompt },
+          ...images.map(url => ({ type: 'image_url', role: 'reference', image_url: { url } })),
+        ],
+      },
+    });
+    const downloaded = await downloadMediaOutput(url, { signal: opts.signal });
+    out.push({ buffer: downloaded.buffer, mimeType: downloaded.mimeType });
+  }
+  return out;
+}
+
+export async function generateAmdVideo(opts: ArkVideoOptions) {
+  const mode = opts.mode ? normalizeVideoMode(opts.mode)
+    : opts.lastImage ? 'first-last-frame' : opts.image ? 'image-to-video' : 'text-to-video';
+  if (!['text-to-video', 'image-to-video', 'first-last-frame'].includes(mode) || opts.video || opts.audio) {
+    throw new Error(`AMD MiniMax-H3 does not support this video input mode (${mode}).`);
+  }
+  if ((mode !== 'text-to-video') !== Boolean(opts.image) ||
+      (mode === 'first-last-frame') !== Boolean(opts.lastImage)) {
+    throw new Error(`Check first frame and last frame for AMD MiniMax-H3 ${mode}.`);
+  }
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) throw new Error('Install FFmpeg before generating AMD videos.');
+  const photo = async (input: string | Buffer, role: string) => {
+    await validateProviderMediaInput(input, 'image', { signal: opts.signal });
+    return { type: 'image_url', role, image_url: { url: await toAtlasMediaInput(input) } };
+  };
+  const duration = Math.min(Math.max(Math.round(opts.duration ?? 5), 4), 15);
+  const { taskId, url } = await amdRunTask({
+    baseUrl: cleanBaseUrl(opts.baseUrl),
+    apiKey: opts.apiKey,
+    signal: opts.signal,
+    onProgress: opts.onProgress,
+    beforeDispatch: opts.beforeDispatch,
+    payload: {
+      model: opts.model,
+      duration,
+      aspect_ratio: amdAspectRatio(opts.aspectRatio),
+      content: [
+        { type: 'text', text: opts.prompt },
+        ...(opts.image ? [await photo(opts.image, 'first_frame')] : []),
+        ...(opts.lastImage ? [await photo(opts.lastImage, 'last_frame')] : []),
+      ],
+    },
+  });
+  const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+  if (!response.ok) throw new Error(`AMD video download failed (HTTP ${response.status}).`);
+  const buffer = Buffer.from(await response.arrayBuffer());
+  await validateMp4Buffer(buffer, ffmpeg, opts.signal ?? AbortSignal.timeout(60_000));
+  return { predictionId: taskId, outputs: [{ buffer, mimeType: 'video/mp4' }] };
 }
 
 export async function generateCompatibleSpeech(opts: {

@@ -143,6 +143,27 @@ cp .env.example .env.local   # add ATLASCLOUD_API_KEY (or sign in to OpenDesign 
 npm run build && npm start   # open http://127.0.0.1:41730 (`npm run dev` for hot reload)
 ```
 
+#### AMD Creative Factory provider (this fork)
+
+This fork adds an **AMD Creative Factory** provider (`creative.oneclickamd.ai`,
+MiniMax-wire-compatible). It covers MiniMax-H3 video (text-to-video,
+image-to-video, first/last frame, 4-15s) and Qwen-Image-2.1 /
+MiniMax-H3-Image images (text-to-image and reference editing), billed in AMD
+credits (video 1 credit per delivered second, rounded up).
+
+To use it locally on Windows or macOS:
+
+1. Run the web studio from source as above, or download an unsigned desktop
+   installer from this repo's Actions artifacts (`Build desktop (AMD fork)`
+   workflow: Windows x64 `.exe`, macOS arm64/x64 `.dmg`). Unsigned builds may
+   need right-click Open on macOS and "More info, Run anyway" on Windows.
+2. Open Settings, find **AMD Creative Factory** in the provider list, enable
+   it, and paste your personal API key from the AMD Creative Factory account
+   page. The base URL is prefilled.
+3. Pick MiniMax-H3 on a video node or Qwen-Image-2.1 on an image node and
+   generate. First sign-in on AMD grants 100 credits, about 16 five-second
+   videos.
+
 Source and self-hosted installs still need FFmpeg and FFprobe. For platform links,
 OpenTV prefers its verified cache, reuses a local yt-dlp only if its SHA-256
 matches the pinned version, or downloads that executable into

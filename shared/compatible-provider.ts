@@ -1,6 +1,6 @@
 import type { ModelModality, ProviderConfig } from './types.ts';
 
-export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api', 'volcengine-ark']);
+export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api', 'volcengine-ark', 'amd-creative']);
 
 const seedanceId = /^(?:doubao-)?seedance(?:[-.]|$)/i;
 
@@ -14,8 +14,18 @@ export function isArkProvider(providerId: string, baseUrl: string): boolean {
     Boolean(endpoint && /^ark\.[\w-]+\.volces\.com$/i.test(endpoint.hostname));
 }
 
+export function isAmdCreativeProvider(providerId: string, baseUrl: string): boolean {
+  const endpoint = URL.parse(baseUrl);
+  return providerId === 'amd-creative' ||
+    Boolean(endpoint && /^(?:creative|h3)\.oneclickamd\.ai$/i.test(endpoint.hostname));
+}
+
+export function isAmdCreativeVideoModel(providerId: string, baseUrl: string, model: string): boolean {
+  return model.trim() === 'MiniMax-H3' && isAmdCreativeProvider(providerId, baseUrl);
+}
+
 export function requiresCompatibleKey(id: string, baseUrl = ''): boolean {
-  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl);
+  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAmdCreativeProvider(id, baseUrl);
 }
 
 export function isArkMediaModel(type: string, model: string): boolean {

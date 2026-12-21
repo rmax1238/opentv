@@ -1,5 +1,5 @@
 import type { ProviderConfig, ModelDescriptor, ModelModality } from '../../shared/types.ts';
-import { isArkVideoModel } from '../../shared/compatible-provider.ts';
+import { isAmdCreativeVideoModel, isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { detectLocalVideoEngine } from './local-video.ts';
@@ -18,7 +18,8 @@ export function checkProviderSupport(provider: ProviderConfig, modality: ModelMo
       (modality === 'image' && (engine === 'h3c' || engine === 'h3-ncnn')) ||
       Boolean(local && local.modality !== modality)
     : provider.kind === 'openai-compatible' && modality === 'video'
-      && !isArkVideoModel(provider.id, provider.baseUrl ?? '', modelId);
+      && !isArkVideoModel(provider.id, provider.baseUrl ?? '', modelId)
+      && !isAmdCreativeVideoModel(provider.id, provider.baseUrl ?? '', modelId);
   if (unsupported) {
     const error = new MissingProviderCredentialsError(`Provider "${provider.id}" does not support ${modality} generation.`);
     if (engine) {

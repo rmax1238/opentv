@@ -15,7 +15,7 @@ import {
 } from '../../shared/ui-preferences.ts';
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
-import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import { compatibleMediaFallback, isAmdCreativeProvider, isAmdCreativeVideoModel, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -93,6 +93,7 @@ import {
   clearCompatibleModelsCache,
   resetCompatibleFailures,
   configureCompatibleProxy,
+  generateAmdVideo,
   generateArkVideo,
   generateCompatibleImage,
   generateCompatibleSpeech,
@@ -701,6 +702,17 @@ function buildDefaultProviders(): ProviderConfig[] {
       baseUrl: 'https://api.deepseek.com/v1',
       ...(deepSeekKey ? { apiKey: deepSeekKey } : {}),
       notes: 'DeepSeek Chat & Reasoner for low-cost scriptwriting and storyboarding.',
+      updatedAt: now,
+    },
+    {
+      id: 'amd-creative',
+      kind: 'openai-compatible',
+      name: 'AMD Creative Factory',
+      enabled: false,
+      baseUrl: 'https://creative.oneclickamd.ai',
+      defaultImageModel: 'Qwen-Image-2.1',
+      defaultVideoModel: 'MiniMax-H3',
+      notes: 'AMD Creative Factory credits: MiniMax-H3 video (1 credit/s), MiniMax-H3-Image and Qwen-Image-2.1 images. Paste a personal API key from the AMD account page.',
       updatedAt: now,
     },
     {
@@ -2090,11 +2102,12 @@ export class ProviderService {
           if (customProvider.kind === 'openai-compatible') {
             const baseUrl = customProvider.baseUrl?.trim() ?? '';
             if (!baseUrl) return false;
-            if (fallbackModality === 'text') return true;
+            if (fallbackModality === 'text') return !isAmdCreativeProvider(customProvider.id, baseUrl);
             if (fallbackModality === 'video') {
               return (
                 Boolean(customProvider.apiKey?.trim()) &&
-                isArkVideoModel(customProvider.id, baseUrl, resolvedId)
+                (isArkVideoModel(customProvider.id, baseUrl, resolvedId) ||
+                  isAmdCreativeVideoModel(customProvider.id, baseUrl, resolvedId))
               );
             }
             const hasExplicitModalityDefault =
@@ -2295,8 +2308,8 @@ export class ProviderService {
             if (p.kind !== 'openai-compatible' || !p.baseUrl?.trim() || providerNeedsApiKey(p)) {
               return false;
             }
-            if (fallbackModality === 'text') return true;
-            if (fallbackModality === 'audio' && isArkProvider(p.id, p.baseUrl)) return false;
+            if (fallbackModality === 'text') return !isAmdCreativeProvider(p.id, p.baseUrl);
+            if (fallbackModality === 'audio' && (isArkProvider(p.id, p.baseUrl) || isAmdCreativeProvider(p.id, p.baseUrl))) return false;
             const hasExplicitModalityDefault =
               fallbackModality === 'image'
                 ? Boolean(p.defaultImageModel?.trim())
@@ -2536,7 +2549,8 @@ export class ProviderService {
           isByokProviderReady(p) &&
           (modality !== 'video' ||
             p.kind !== 'openai-compatible' ||
-            Boolean(p.baseUrl?.trim() && isArkVideoModel(p.id, p.baseUrl, rawModel))),
+            Boolean(p.baseUrl?.trim() &&
+              (isArkVideoModel(p.id, p.baseUrl, rawModel) || isAmdCreativeVideoModel(p.id, p.baseUrl, rawModel)))),
       );
       if (readyByok.length > 0) {
         const resolvedAlias = resolveModelAlias(rawModel);
@@ -3020,9 +3034,14 @@ export class ProviderService {
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
-      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
+      const amd = isAmdCreativeProvider(provider.id, provider.baseUrl);
+      if (!provider.apiKey?.trim()) {
+        throw new MissingProviderCredentialsError(amd ? 'AMD Creative Factory API key is missing.' : 'Volcengine Ark API key is missing.');
+      }
       await req.onQueueState?.({ status: 'running', reason: 'direct' });
-      const result = await generateArkVideo({ ...req, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id }, this.arkTasks);
+      const result = amd
+        ? await generateAmdVideo({ ...req, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id })
+        : await generateArkVideo({ ...req, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id }, this.arkTasks);
       return {
         modelId: model.id,
         providerId: provider.id,
