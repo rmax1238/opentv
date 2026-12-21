@@ -16,15 +16,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - os: windows-2025
             pack: pack:win
             artifact: opentv-windows-x64
             files: desktop/release/*.exe
-          - os: macos-14
+          - os: macos-15
             pack: pack:mac
             artifact: opentv-macos-arm64
             files: desktop/release/*.dmg
-          - os: macos-13
+          - os: macos-15-intel
             pack: pack:mac
             artifact: opentv-macos-x64
             files: desktop/release/*.dmg
@@ -46,13 +46,28 @@ jobs:
         with:
           path: desktop/.media
           key: media-${{ matrix.os }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
-      - name: Build native media tools
-        if: steps.media-cache.outputs.cache-hit != 'true'
+      - name: Prepare MinGW
+        if: steps.media-cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          cache: true
+          install: >-
+            make diffutils patch tar gzip xz curl perl
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
+      - name: Build Windows media tools
+        if: steps.media-cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -e
+          sed -i 's/\r$//' desktop/scripts/media.sh
+          bash desktop/scripts/media.sh
+      - name: Build Unix media tools
+        if: steps.media-cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            choco install -y make pkgconfiglite --no-progress || true
-            sed -i 's/\r$//' desktop/scripts/media.sh
+          if [[ "$RUNNER_OS" == macOS ]] && ! command -v pkg-config; then
+            brew install pkgconf
           fi
           bash desktop/scripts/media.sh
       - name: Package desktop app (unsigned)
